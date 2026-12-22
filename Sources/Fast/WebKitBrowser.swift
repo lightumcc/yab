@@ -32,7 +32,8 @@ extension PageAction {
         self.init(request: request, kind: Kind(rawValue: action.navigationType.rawValue),
                   targetIsMainFrame: action.targetFrame?.isMainFrame, source: source,
                   modifierFlags: action.modifierFlags, buttonNumber: action.buttonNumber,
-                  shouldPerformDownload: action.shouldPerformDownload, userInitiated: WindowGate.gesture(action))
+                  shouldPerformDownload: action.shouldPerformDownload, userInitiated: WindowGate.gesture(action),
+                  redirect: WebKitPageEvents.isRedirect(action))
     }
 }
 
@@ -120,7 +121,8 @@ final class WebKitPageEvents: NSObject, WKNavigationDelegate, WKUIDelegate {
         if action.targetFrame?.isMainFrame == true { CallSound.allow(preferences, for: action.request.url) }
         self.webView(webView, decidePolicyFor: action) { policy in
             // What `rewrite` left on http, a window.open window's: upgraded by WebKit itself.
-            if policy == .allow, action.targetFrame?.isMainFrame == true, HTTPSFirst.secure(action.request) != nil {
+            if policy == .allow, action.targetFrame?.isMainFrame == true, action.navigationType != .backForward,
+               HTTPSFirst.secure(action.request) != nil {
                 preferences.preferredHTTPSNavigationPolicy = .errorOnFailure
             }
             decisionHandler(policy, preferences)

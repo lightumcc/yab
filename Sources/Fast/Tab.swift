@@ -4546,7 +4546,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             self?.reload()
         }
     }
-    func stop() { cancelVideoOpening(); page.stopLoading() }
+    func stop() { cancelVideoOpening(); upgrades = [:]; page.stopLoading() }
     /// Straight through, every time. A page that has to be fetched again is
     /// fetched again, nothing is kept behind to make that look otherwise.
     /// By a key the page just appears, as in the system browser and Chrome: coming in

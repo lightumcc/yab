@@ -144,10 +144,13 @@ extension Browser {
     /// failure to be told from any other's. False when the site sent the tab
     /// straight back to http, which is stopped here.
     func upgrading(_ tab: Tab, _ action: PageAction) -> Bool {
-        // A click, a form or a reload starts over; what follows a load
-        // already under way is a redirect of it. Chromium asks about the
-        // https address in turn, as the same click or reload.
-        if action.kind != .other, action.request.url.flatMap(WWWRetry.key).map({ tab.upgrades[$0] == nil }) ?? true { tab.upgrades = [:] }
+        // Every load starts over but a redirect, a hop of the one before, and
+        // the https address an upgrade went to, asked about in turn.
+        let upgraded = action.request.url?.scheme?.lowercased() == "https"
+            && action.request.url.flatMap(WWWRetry.key).map({ tab.upgrades[$0] != nil }) == true
+        if !action.redirect, !upgraded { tab.upgrades = [:] }
+        // WebKit takes a step through the history as it was.
+        if action.kind == .backForward, tab.builtPage?.engine == .webKit { return true }
         var request = action.request
         if let http = (tab.builtPage as? ChromiumPage)?.askedInTheClear(request.url),
            request.url.flatMap(WWWRetry.key).map({ tab.upgrades[$0] == nil }) == true { request.url = http }
@@ -157,10 +160,17 @@ extension Browser {
             stopInsecure(tab, at: url)
             return false
         }
+        watch(tab, key, asked: url, over: https)
+        return true
+    }
+
+    /// Notes an upgrade, for its failure to be told from any other's, and
+    /// looks at a port that stays silent.
+    func watch(_ tab: Tab, _ key: String, asked url: URL, over https: URL) {
         tab.upgrades[key] = url
         // A port that drops what it is sent never fails, it only waits. Not
         // looked at through an extension's proxy, which this look goes around.
-        guard ExtensionProxy.applied.isEmpty else { return true }
+        guard ExtensionProxy.applied.isEmpty else { return }
         Task { @MainActor [weak self, weak tab] in
             try? await Task.sleep(for: .seconds(HTTPSFirst.patience))
             guard tab?.upgrades[key] == url, !(await LocalHTTPS.answers(https)),
@@ -168,7 +178,6 @@ extension Browser {
             if tab.builtPage?.engine == .webKit { tab.builtPage?.stopLoading() }
             self.stopInsecure(tab, at: url)
         }
-        return true
     }
 
     /// A load that failed over https though http was asked for, or though

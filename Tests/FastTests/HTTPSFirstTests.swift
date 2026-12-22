@@ -211,15 +211,17 @@ struct HTTPSFirstTests {
         defer { browser.letGo() }
         let tab = Fast.Tab(shy: true, factory: .webKitOnly)
         browser.prepare(tab)
-        func ask(_ kind: PageAction.Kind) -> Bool {
+        func ask(_ kind: PageAction.Kind, redirect: Bool = false) -> Bool {
             browser.upgrading(tab, PageAction(request: URLRequest(url: URL(string: "http://loop.example/")!), kind: kind,
                                               targetIsMainFrame: true, source: nil, modifierFlags: [], buttonNumber: 0,
-                                              shouldPerformDownload: false, userInitiated: false))
+                                              shouldPerformDownload: false, userInitiated: false, redirect: redirect))
         }
         #expect(ask(.linkActivated))
         #expect(ask(.linkActivated))
+        // The page's own script asking twice is no redirect either.
+        #expect(ask(.other))
         #expect(tab.insecure == nil)
-        #expect(!ask(.other))
+        #expect(!ask(.other, redirect: true))
         #expect(tab.insecure?.host == "loop.example")
     }
 
@@ -316,6 +318,91 @@ struct HTTPSFirstTests {
         #expect(page.secured(URLRequest(url: https)) == http)
         page.hop(URL(string: "https://old.example/other")!)
         #expect(page.secured(URLRequest(url: URL(string: "https://old.example/other")!)) == nil)
+    }
+
+    /// A load that takes another's place, or Stop, ends what the first was
+    /// waiting for: its look at the port must not stop the new one.
+    @Test func anotherLoadForgetsTheOneBefore() {
+        set(true)
+        defer { unset() }
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo() }
+        let tab = Fast.Tab(shy: true, factory: .webKitOnly)
+        browser.prepare(tab)
+        _ = tab.page
+        func ask(_ url: String, _ kind: PageAction.Kind = .other, redirect: Bool = false) {
+            #expect(browser.upgrading(tab, PageAction(request: URLRequest(url: URL(string: url)!), kind: kind,
+                                                      targetIsMainFrame: true, source: nil, modifierFlags: [], buttonNumber: 0,
+                                                      shouldPerformDownload: false, userInitiated: false, redirect: redirect)))
+        }
+        ask("http://slow.example/")
+        // The upgrade's own load, then a redirect of it.
+        ask("https://slow.example/")
+        ask("https://slow.example/next", redirect: true)
+        #expect(tab.upgrades.count == 1)
+        ask("https://other.example/")
+        #expect(tab.upgrades.isEmpty)
+        ask("http://slow.example/")
+        ask("http://slow.example/old", .backForward)
+        #expect(tab.upgrades.isEmpty)
+        ask("http://slow.example/")
+        tab.stop()
+        #expect(tab.upgrades.isEmpty)
+    }
+
+    /// A step back that has to be fetched again is fetched as it was.
+    @Test func aStepBackStaysOnHttp() async throws {
+        try await withTab { _, tab, web, base in
+            Store.settings.set(false, forKey: HTTPSFirst.key)
+            for path in ["/old", "/next"] {
+                tab.go(to: URL(string: base + path)!)
+                try await wait { web.url?.path == path && !web.isLoading && web.title == "In the clear" }
+            }
+            await web.configuration.websiteDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+            Store.settings.set(true, forKey: HTTPSFirst.key)
+            web.goBack()
+            try await wait { web.url?.path == "/old" && !web.isLoading }
+            #expect(web.backForwardList.currentItem?.url.absoluteString == base + "/old")
+            #expect(tab.failure == nil)
+            #expect(tab.insecure == nil)
+            // Fetched, not a page WebKit had kept.
+            let type = try await web.evaluateJavaScript("performance.getEntriesByType('navigation')[0].type") as? String
+            #expect(type == "back_forward")
+        }
+    }
+
+    /// A Peek's first load goes on without being asked of Browser: its port
+    /// is looked at all the same.
+    @Test func aHeldLoadIsWatchedToo() async throws {
+        set(true, privateToo: true)
+        defer { unset() }
+        // Takes a connection and never says a word, as a port that drops what it is sent.
+        guard let address = Site.address() else { return }
+        let silent = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(silent) }
+        var at = sockaddr_in()
+        at.sin_family = sa_family_t(AF_INET)
+        at.sin_addr.s_addr = inet_addr(address)
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let port: UInt16? = withUnsafeMutablePointer(to: &at) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(silent, $0, size) == 0 && listen(silent, 8) == 0 && getsockname(silent, $0, &size) == 0
+            }
+        } ? UInt16(bigEndian: at.sin_port) : nil
+        let url = "http://\(address):\(try #require(port))/story"
+        let factory = PageEngineFactory(kinds: [.chromium]) { tab, _ in ChromiumPage(tab: tab) }
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo() }
+        let source = Fast.Tab(shy: true, engine: .chromium, factory: factory), child = Fast.Tab(shy: true, engine: .chromium, factory: factory)
+        for tab in [source, child] { browser.prepare(tab) }
+        let page = try #require(child.page as? ChromiumPage)
+        page.events = browser
+        page.popupBackSource = source
+        source.peek = child
+        page.receiveAction(["request": .string("held"), "url": .string(url), "transition": .number(0), "gesture": .bool(true)])
+        #expect(child.upgrades.count == 1)
+        try await wait { child.insecure != nil }
+        #expect(child.insecure?.url.absoluteString == url)
     }
 
     /// After Go Back, another link on the same host is its own page.

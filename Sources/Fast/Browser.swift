@@ -10259,10 +10259,8 @@ extension Browser: PageEvents {
             }
         }
 
-        // Always use secure connections (HTTPSFirst): WebKit takes a step
-        // through the history as it was, the rest go to https.
-        if action.targetIsMainFrame == true, action.kind != .backForward || page.engine != .webKit,
-           let tab = tab(owning: page), !upgrading(tab, action) {
+        // Always use secure connections (HTTPSFirst).
+        if action.targetIsMainFrame == true, let tab = tab(owning: page), !upgrading(tab, action) {
             decisionHandler(.cancel)
             return
         }
