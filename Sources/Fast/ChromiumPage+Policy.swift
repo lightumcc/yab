@@ -75,7 +75,7 @@ extension ChromiumPage {
             answered = true
             switch policy {
             case .allow:
-                if let skipped = self.rewrites.next(navigation, Self.redirect).instead {
+                if let skipped = self.rewrites.next(navigation, Self.redirect).instead ?? self.secured(request) {
                     // The helper sends the request there instead, and that address is asked about in turn.
                     self.acceptNavigation(URLRequest(url: skipped))
                     self.answerAction(token, remote: remote, allow: true, armed: false, to: skipped)
@@ -126,7 +126,14 @@ extension ChromiumPage {
     /// An adopted popup or a Peek: its held load goes on, rewritten in place,
     /// which keeps its opener.
     private func continueHeld(_ navigation: TopRewrite.Navigation, _ request: URLRequest, token: String, remote: String?) {
-        let instead = rewrites.next(navigation, Self.redirect).instead
+        var instead = rewrites.next(navigation, Self.redirect).instead
+        if instead == nil {
+            instead = secured(request)
+            // Not asked of Browser, which notes the others.
+            var asked = request
+            asked.url = askedInTheClear(request.url) ?? request.url
+            if let key = HTTPSFirst.secure(asked).flatMap(WWWRetry.key) { navigationTab?.upgrades[key] = asked.url }
+        }
         acceptNavigation(instead.map { URLRequest(url: $0) } ?? request)
         answerAction(token, remote: remote, allow: true, armed: true, to: instead)
     }
